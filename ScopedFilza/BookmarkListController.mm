@@ -205,7 +205,7 @@ static void HHNApplyAuthorAvatar(HHNHeroCell *hero) {
         cell.imageView.image = [UIImage systemImageNamed:@"cpu.fill"];
         cell.imageView.tintColor = [UIColor systemTealColor];
         cell.textLabel.text = LOC(@"Công nghệ lõi", @"Core Engine");
-        cell.detailTextLabel.text = NSSENCRYPT("WorseQuery • POSIX Stream");
+        cell.detailTextLabel.text = NSSENCRYPT("Hotd0g • TrollStore");
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
     } else {
         cell.imageView.image = [UIImage systemImageNamed:@"internaldrive.fill"];

@@ -36,6 +36,7 @@ SOURCES=(
     "$ROOT/ScopedFilza/ScopeManager.m"
     "$ROOT/ScopedFilza/Localization.m"
     "$ROOT/ScopedFilza/WQAccess.m"
+    "$ROOT/ScopedFilza/Hotd0gShim.m"
     "$ROOT/ScopedFilza/WQCore.m"
     "$ROOT/ScopedFilza/WQAccessSafety.m"
     "$ROOT/ScopedFilza/WQLocalization.m"
@@ -80,6 +81,7 @@ clang \
     -framework Security \
     -framework QuartzCore \
     -framework CoreServices \
+    -weak_framework FileProvider \
     -lz \
     -lc++ \
     "${OBJS[@]}" \

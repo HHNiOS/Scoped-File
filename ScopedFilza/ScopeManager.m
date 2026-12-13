@@ -568,21 +568,37 @@ static BOOL zip_with_zlib(NSString *srcPath, NSString *destZipPath, NSString **e
                                             subtitleVI:@"/var/mobile/Containers/Data/PluginKitPlugin"
                                             subtitleEN:@"/var/mobile/Containers/Data/PluginKitPlugin"]];
 
-    // 5. System Data (/var/containers/Data/System - iOS 17+)
+    // 5. System Data (/var/containers/Data/System - TrollStore)
     [_folders addObject:[ScopedFolder folderWithNameVI:@"Dữ liệu hệ thống"
                                                 nameEN:@"System Data"
                                                   path:@"/private/var/containers/Data/System"
                                               iconName:@"internaldrive.fill"
-                                            subtitleVI:@"/var/containers/Data/System (iOS 17+)"
-                                            subtitleEN:@"/var/containers/Data/System (iOS 17+)"]];
+                                            subtitleVI:@"/var/containers/Data/System (TrollStore)"
+                                            subtitleEN:@"/var/containers/Data/System (TrollStore)"]];
 
-    // 6. System Groups (/var/containers/Shared/SystemGroup - iOS 17+)
+    // 6. System Groups (/var/containers/Shared/SystemGroup - TrollStore)
     [_folders addObject:[ScopedFolder folderWithNameVI:@"Nhóm cấu hình hệ thống"
                                                 nameEN:@"System Groups"
                                                   path:@"/private/var/containers/Shared/SystemGroup"
                                               iconName:@"shield.checkerboard"
-                                            subtitleVI:@"/var/containers/Shared/SystemGroup (iOS 17+)"
-                                            subtitleEN:@"/var/containers/Shared/SystemGroup (iOS 17+)"]];
+                                            subtitleVI:@"/var/containers/Shared/SystemGroup (TrollStore)"
+                                            subtitleEN:@"/var/containers/Shared/SystemGroup (TrollStore)"]];
+
+    // 7. User Media (/var/mobile/Media - hotd0g)
+    [_folders addObject:[ScopedFolder folderWithNameVI:@"Phương tiện người dùng (Media)"
+                                                nameEN:@"User Media (hotd0g)"
+                                                  path:@"/private/var/mobile/Media"
+                                              iconName:@"photo.on.rectangle.angled"
+                                            subtitleVI:@"/var/mobile/Media (hotd0g)"
+                                            subtitleEN:@"/var/mobile/Media (hotd0g)"]];
+
+    // 8. User Library (/var/mobile/Library - hotd0g)
+    [_folders addObject:[ScopedFolder folderWithNameVI:@"Thư viện người dùng (Library)"
+                                                nameEN:@"User Library (hotd0g)"
+                                                  path:@"/private/var/mobile/Library"
+                                              iconName:@"books.vertical.fill"
+                                            subtitleVI:@"/var/mobile/Library (hotd0g)"
+                                            subtitleEN:@"/var/mobile/Library (hotd0g)"]];
 }
 
 - (NSArray<ScopedFolder *> *)allowedFolders {

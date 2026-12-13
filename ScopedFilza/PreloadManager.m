@@ -644,93 +644,26 @@ static BOOL sf_container_has_data(NSString *path) {
     NSMutableArray<SFFileItem *> *daemons = [NSMutableArray array];
     NSMutableSet<NSString *> *seenPaths = [NSMutableSet set];
     
-    // 1. Thử truy vấn qua libsystem_containermanager.dylib (Class 7 và các class daemon)
-    void *mgr = dlopen("/usr/lib/system/libsystem_containermanager.dylib", RTLD_NOW | RTLD_LOCAL);
-    if (mgr) {
-        typedef void *(*cq_create_fn)(void);
-        typedef void (*cq_set_u64_fn)(void *, uint64_t);
-        typedef void (*cq_iterate_fn)(void *, bool (^)(void *));
-        typedef void (*cq_free_fn)(void *);
-        typedef const char *(*co_get_path_fn)(void *);
-        typedef const char *(*co_get_id_fn)(void *);
-        
-        cq_create_fn create = (cq_create_fn)dlsym(mgr, "container_query_create");
-        cq_set_u64_fn setClass = (cq_set_u64_fn)dlsym(mgr, "container_query_set_class");
-        cq_iterate_fn iterate = (cq_iterate_fn)dlsym(mgr, "container_query_iterate_results_sync");
-        cq_free_fn freeQuery = (cq_free_fn)dlsym(mgr, "container_query_free");
-        co_get_path_fn getPath = (co_get_path_fn)dlsym(mgr, "container_object_get_path");
-        co_get_id_fn getIdentifier = (co_get_id_fn)dlsym(mgr, "container_object_get_identifier");
-        if (!getIdentifier) getIdentifier = (co_get_id_fn)dlsym(mgr, "container_result_get_identifier");
-        
-        if (create && setClass && iterate && freeQuery && getPath) {
-            const uint64_t daemonClasses[] = { 7, 0, 8, 10, 11, 13 };
-            for (size_t i = 0; i < sizeof(daemonClasses) / sizeof(daemonClasses[0]); i++) {
-                void *query = create();
-                if (!query) continue;
-                setClass(query, daemonClasses[i]);
-                @try {
-                    iterate(query, ^bool(void *object) {
-                        if (!object) return true;
-                        const char *cpath = getPath(object);
-                        if (!cpath || !cpath[0]) return true;
-                        NSString *p = [NSString stringWithUTF8String:cpath];
-                        if (!p.length) return true;
-                        
-                        if ([p containsString:@"InternalDaemon"]) {
-                            NSString *norm = [p stringByStandardizingPath];
-                            if (![seenPaths containsObject:norm]) {
-                                [seenPaths addObject:norm];
-                                SFFileItem *item = [[SFFileItem alloc] init];
-                                item.name = [norm lastPathComponent];
-                                item.fullPath = norm;
-                                item.isDirectory = YES;
-                                const char *cid = getIdentifier ? getIdentifier(object) : NULL;
-                                if (cid && cid[0]) {
-                                    item.containerLabel = [NSString stringWithUTF8String:cid];
-                                } else {
-                                    item.containerLabel = wq_container_label(norm);
-                                }
-                                struct stat st;
-                                BOOL exists = (lstat(norm.fileSystemRepresentation, &st) == 0);
-                                if (!exists && (errno == EPERM || errno == EACCES)) exists = wq_stat(norm, &st);
-                                if (!exists || !S_ISDIR(st.st_mode)) return true;
-                                if (!wq_grant(norm)) return true;
-                                
-                                item.modificationDate = [NSDate dateWithTimeIntervalSince1970:st.st_mtime];
-                                [daemons addObject:item];
-                            }
-                        }
-                        return true;
-                    });
-                } @catch (NSException *ex) {}
-                freeQuery(query);
+    // Liệt kê trực tiếp qua hotd0g / TrollStore (wq_list)
+    NSArray<NSString *> *filenames = wq_list(base, nil);
+    if (filenames.count > 0) {
+        for (NSString *name in filenames) {
+            if ([name isEqualToString:@"."] || [name isEqualToString:@".."]) continue;
+            NSString *full = [base stringByAppendingPathComponent:name];
+            if ([seenPaths containsObject:full]) continue;
+            [seenPaths addObject:full];
+            SFFileItem *item = [[SFFileItem alloc] init];
+            item.name = name;
+            item.fullPath = full;
+            item.isDirectory = YES;
+            item.containerLabel = wq_container_label(full);
+            struct stat st;
+            if (lstat(full.fileSystemRepresentation, &st) == 0) {
+                item.modificationDate = [NSDate dateWithTimeIntervalSince1970:st.st_mtime];
+            } else {
+                item.modificationDate = [NSDate date];
             }
-        }
-        dlclose(mgr);
-    }
-    
-    // 2. Thử liệt kê trực tiếp qua wq_list nếu được cấp quyền
-    if (daemons.count == 0) {
-        NSArray<NSString *> *filenames = wq_list(base, nil);
-        if (filenames.count > 0) {
-            for (NSString *name in filenames) {
-                if ([name isEqualToString:@"."] || [name isEqualToString:@".."]) continue;
-                NSString *full = [base stringByAppendingPathComponent:name];
-                if ([seenPaths containsObject:full]) continue;
-                [seenPaths addObject:full];
-                SFFileItem *item = [[SFFileItem alloc] init];
-                item.name = name;
-                item.fullPath = full;
-                item.isDirectory = YES;
-                item.containerLabel = wq_container_label(full);
-                struct stat st;
-                if (lstat(full.fileSystemRepresentation, &st) == 0) {
-                    item.modificationDate = [NSDate dateWithTimeIntervalSince1970:st.st_mtime];
-                } else {
-                    item.modificationDate = [NSDate date];
-                }
-                [daemons addObject:item];
-            }
+            [daemons addObject:item];
         }
     }
     

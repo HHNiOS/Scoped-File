@@ -16,6 +16,7 @@
 #import "WQCore.h"
 #import "WQAccessSafety.h"
 #import "WQLocalization.h"
+#import "Hotd0gShim.h"
 #import <dlfcn.h>
 #import <objc/message.h>
 #import <dirent.h>
@@ -77,142 +78,19 @@ static NSString *wq_errno(int err) { return [NSString stringWithFormat:@"%s (err
 
 #pragma mark - App group
 
-typedef struct __SecTask *SecTaskRef;
-extern SecTaskRef SecTaskCreateFromSelf(CFAllocatorRef allocator);
-extern CFTypeRef SecTaskCopyValueForEntitlement(SecTaskRef task, CFStringRef entitlement, CFErrorRef *error);
-
 NSString *wq_app_group(void)
 {
-    static NSString *group;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSArray *groups = nil;
-        SecTaskRef task = SecTaskCreateFromSelf(kCFAllocatorDefault);
-        if (task) {
-            CFTypeRef value = SecTaskCopyValueForEntitlement(task, CFSTR("com.apple.security.application-groups"), NULL);
-            if (value) groups = (__bridge_transfer NSArray *)value;
-            CFRelease(task);
-        }
-        for (id candidate in groups) {
-            if (![candidate isKindOfClass:NSString.class]) continue;
-            NSURL *root = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:candidate];
-            if (root) {
-                group = candidate;
-                if (!WQRecoverCacheSwapAtPath([root.path stringByAppendingPathComponent:@"Library"]))
-                    wq_log(@"App-group cache recovery requires attention; preserved contents retained: %@ (%@)", root.path, wq_errno(errno));
-                break;
-            }
-        }
-        wq_log(@"App group: %@ (entitled: %@)", group ?: @"NONE",
-               groups.count ? [groups componentsJoinedByString:@", "] : @"none");
-    });
-    return group;
+    return nil;
 }
 
-#pragma mark - worse_query
-
-typedef void *(*cq_create_fn)(void);
-typedef void (*cq_set_u64_fn)(void *, uint64_t);
-typedef void (*cq_set_ids_fn)(void *, xpc_object_t);
-typedef void *(*cq_result_fn)(void *);
-typedef void (*cq_free_fn)(void *);
-typedef char *(*cq_token_fn)(void *);
-typedef int64_t (*ext_consume_fn)(const char *);
-// The callback returns true to continue; a void block leaves that value undefined.
-typedef void (*cq_iterate_fn)(void *, bool (^)(void *));
-typedef const char *(*co_get_path_fn)(void *);
-typedef const char *(*co_get_id_fn)(void *);
+#pragma mark - hotd0g / TrollStore access
 
 static void wq_release_handle(int64_t handle);
 
-static int64_t wq_query_token(NSString *group, BOOL altFlags)
-{
-    static void *mgr;
-    static cq_create_fn create;
-    static cq_set_u64_fn setClass, setFlags, setPart;
-    static cq_set_ids_fn setGroups;
-    static cq_result_fn single;
-    static cq_free_fn freeQuery;
-    static cq_token_fn copyToken;
-    static ext_consume_fn consume;
-    if (!mgr) {
-        mgr = dlopen("/usr/lib/system/libsystem_containermanager.dylib", RTLD_NOW | RTLD_LOCAL);
-        if (!mgr) return -2;
-        create = (cq_create_fn)dlsym(mgr, "container_query_create");
-        setClass = (cq_set_u64_fn)dlsym(mgr, "container_query_set_class");
-        setGroups = (cq_set_ids_fn)dlsym(mgr, "container_query_set_group_identifiers");
-        setFlags = (cq_set_u64_fn)dlsym(mgr, "container_query_operation_set_flags");
-        setPart = (cq_set_u64_fn)dlsym(mgr, "container_query_operation_set_part");
-        single = (cq_result_fn)dlsym(mgr, "container_query_get_single_result");
-        freeQuery = (cq_free_fn)dlsym(mgr, "container_query_free");
-        copyToken = (cq_token_fn)dlsym(mgr, "container_copy_sandbox_token");
-        consume = (ext_consume_fn)dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
-    }
-    if (!create || !setClass || !setGroups || !setFlags || !setPart || !single || !freeQuery || !copyToken || !consume) return -2;
-
-    void *query = create();
-    if (!query) return -3;
-    char *token = NULL;
-    @try {
-        setClass(query, 7);  // app group container
-        xpc_object_t ident = xpc_string_create(group.UTF8String);
-        setGroups(query, ident);
-        setPart(query, 3);   // Library/Caches
-        setFlags(query, altFlags ? 0x0000000800000000ULL : 0x0000008000000000ULL);
-        void *result = single(query);
-        token = result ? copyToken(result) : NULL;
-        int64_t handle = token ? consume(token) : (result ? -6 : -5);
-        return token && handle < 0 ? -7 : handle;
-    } @finally {
-        if (token) free(token);
-        freeQuery(query);
-    }
-}
-
 BOOL wq_system_areas_reachable(void)
 {
-    // worse_query reaches System Data, the system groups and the App Groups
-    // parent only on iOS 27; on iOS 26 it reaches the individual app,
-    // extension, daemon and app group containers.
-    return NSProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27;
-}
-
-static int64_t wq_query(NSString *target, BOOL altFlags)
-{
-    NSString *group = wq_app_group();
-    if (!group) return -1;
-    NSFileManager *files = NSFileManager.defaultManager;
-    NSURL *root = [files containerURLForSecurityApplicationGroupIdentifier:group];
-    if (!root) return -1;
-    NSString *libraryPath = [root.path stringByAppendingPathComponent:@"Library"];
-    if (![files createDirectoryAtPath:libraryPath withIntermediateDirectories:YES attributes:nil error:nil]) return -4;
-    int library = WQOpenDirectoryNoLinks(libraryPath);
-    if (library < 0) return -4;
-    int lock = WQOpenRegularAt(library, ".wq-caches-lock", O_RDWR | O_CREAT, 0600);
-    if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) != 0) {
-        if (lock >= 0) close(lock);
-        close(library);
-        return -4;
-    }
-    int64_t handle = -4;
-    @try {
-        // Keep the exact Caches swap point required by worse_query, but preserve
-        // its original inode and nested contents. Next acquisition recovers an
-        // interrupted swap from the durable marker, before doing another query.
-        if (WQCacheSwapBegin(library, target)) handle = wq_query_token(group, altFlags);
-    } @catch (NSException *exception) {
-        wq_log(@"token query exception: %@", exception.reason);
-        handle = -9;
-    } @finally {
-        if (!WQCacheSwapRecover(library)) {
-            wq_log(@"token cache recovery failed: %@; preserved contents retained", libraryPath);
-            if (handle >= 0) wq_release_handle(handle);
-            handle = -8;
-        }
-        close(lock);
-        close(library);
-    }
-    return handle;
+    // System Data and System Groups are reachable directly only when unsandboxed (e.g. TrollStore).
+    return access("/private/var/containers/Data/System", R_OK) == 0;
 }
 
 static NSMutableDictionary<NSString *, NSNumber *> *gGrants;
@@ -248,6 +126,79 @@ static BOOL wq_grant_opens(NSString *path)
     return errno != EPERM;
 }
 
+static BOOL wq_hotd0g_excluded(NSString *key)
+{
+    return [key isEqualToString:@"/private/var/mobile/Library/Keychains"] ||
+           [key hasPrefix:@"/private/var/mobile/Library/Keychains/"] ||
+           [key isEqualToString:@"/private/var/mobile/Library/TCC"] ||
+           [key hasPrefix:@"/private/var/mobile/Library/TCC/"] ||
+           [key isEqualToString:@"/private/var/mobile/Library/Health"] ||
+           [key hasPrefix:@"/private/var/mobile/Library/Health/"];
+}
+
+static BOOL wq_hotd0g_grant(NSString *key, int64_t *outHandle)
+{
+    if (outHandle) *outHandle = -1;
+    if (wq_hotd0g_excluded(key)) return NO;
+
+    static NSMutableSet<NSString *> *gHdDenied;
+    static BOOL gHdConnectFailed = NO;
+    static BOOL gHdConnected = NO;
+    static dispatch_once_t hdOnce;
+    dispatch_once(&hdOnce, ^{
+        gHdDenied = [NSMutableSet new];
+        hd_set_logger(^(NSString *line) {
+            wq_log(@"[hotd0g] %@", line);
+        });
+    });
+
+    if (gHdConnectFailed || [gHdDenied containsObject:key]) return NO;
+    if (!gHdConnected) {
+        NSDictionary *conn = hd_connect();
+        if (![conn[@"ok"] boolValue]) {
+            gHdConnectFailed = YES;
+            wq_log(@"hotd0g connect failed: %@", conn[@"error"] ?: @"unknown");
+            return NO;
+        }
+        gHdConnected = YES;
+    }
+
+    // 1) Fast relative traversal for /private/var/mobile/Media & /private/var/mobile/Containers/*
+    if ([key isEqualToString:@"/private/var/mobile/Media"] ||
+        [key hasPrefix:@"/private/var/mobile/Media/"] ||
+        [key hasPrefix:@"/private/var/mobile/Containers/"]) {
+        NSDictionary *r = hd_photos_grant(key);
+        int64_t h = r[@"handle"] ? [r[@"handle"] longLongValue] : -1;
+        if ([r[@"ok"] boolValue] || (h >= 0 && wq_grant_opens(key))) {
+            if (outHandle) *outHandle = h;
+            return YES;
+        }
+    }
+
+    // 2) Direct bookmark resolution for lstat-able paths
+    struct stat st;
+    if (lstat(key.fileSystemRepresentation, &st) == 0) {
+        NSDictionary *r = hd_grant(key);
+        int64_t h = r[@"handle"] ? [r[@"handle"] longLongValue] : -1;
+        if ([r[@"ok"] boolValue] && (h >= 0 || wq_grant_opens(key))) {
+            if (outHandle) *outHandle = h;
+            return YES;
+        }
+    }
+
+    // 3) LocalStorage fid=<inode> fallback for un-lstat-able mobile paths
+    if ([key hasPrefix:@"/private/var/mobile/"]) {
+        NSDictionary *r = hd_fid_grant(key);
+        if ([r[@"ok"] boolValue] && wq_grant_opens(key)) {
+            return YES;
+        }
+    }
+
+    if (gHdDenied.count > 512) [gHdDenied removeAllObjects];
+    [gHdDenied addObject:key];
+    return NO;
+}
+
 BOOL wq_grant(NSString *path)
 {
     static dispatch_once_t once;
@@ -271,55 +222,25 @@ BOOL wq_grant(NSString *path)
         [gGrants removeObjectForKey:oldest];
         [gGrantOrder removeObjectAtIndex:0];
     }
-    struct stat st;
-    if (lstat(key.fileSystemRepresentation, &st) != 0) {
+
+    // Direct open check first (e.g. TrollStore / own container)
+    int directFd = open(key.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (directFd >= 0) {
+        close(directFd);
+        gGrants[key] = @(-1);
+        [gGrantOrder addObject:key];
         [gGrantLock unlock];
-        return NO;  // worse_query needs an existing target
+        return YES;
     }
-    // iOS 26 needs the alternative query flags; try the likely ones first so
-    // a grant costs one query, and the other set only when that fails. A
-    // token can also be issued and consumed yet not open the target (seen on
-    // 27.0.1 with an AltStore app group): check, and then try the other flags.
-    // The set that works is remembered for the rest of the run.
-    static int preferAlt = -1;
-    BOOL altFirst = preferAlt >= 0 ? (BOOL)preferAlt : !wq_system_areas_reachable();
-    int64_t handle = wq_query(key, altFirst);
-    BOOL usedAlt = altFirst;
-    if (handle >= 0 && !wq_grant_opens(key)) {
-        static BOOL logged;
-        if (!logged) {
-            logged = YES;
-            wq_log(@"grant: the token for %@ doesn't open it (%@ query flags); trying the other flags", key,
-                   altFirst ? @"alternative" : @"standard");
-        }
-        wq_release_handle(handle);
-        handle = -8;
-    }
-    if (handle < 0 && handle != -1 && handle != -2) {
-        int64_t alt = wq_query(key, !altFirst);
-        if (alt >= 0 && !wq_grant_opens(key)) {
-            wq_release_handle(alt);
-            alt = -8;
-        }
-        if (alt >= 0) {
-            handle = alt;
-            usedAlt = !altFirst;
-        }
-    }
-    // Decided once, by the first grant that works: some targets refuse to
-    // open for their own reasons, and a per-target fallback already covers
-    // the rest, so flipping the preference back and forth only costs queries.
-    if (handle >= 0 && preferAlt < 0) {
-        preferAlt = usedAlt;
-        if (usedAlt != !wq_system_areas_reachable())
-            wq_log(@"grant: the %@ query flags work on this device", usedAlt ? @"alternative" : @"standard");
-    }
-    if (handle >= 0) {  // failures are retried next time
-        gGrants[key] = @(handle);
+
+    int64_t hdHandle = -1;
+    BOOL granted = wq_hotd0g_grant(key, &hdHandle);
+    if (granted) {
+        gGrants[key] = @(hdHandle >= 0 ? hdHandle : -1);
         [gGrantOrder addObject:key];
     }
     [gGrantLock unlock];
-    return handle >= 0;
+    return granted;
 }
 
 static BOOL wq_is_denied(int err) { return err == EPERM || err == EACCES; }
@@ -1594,56 +1515,7 @@ static NSDictionary<NSString *, NSArray<NSString *> *> *wq_lsapi_list_containers
     return result;
 }
 
-// The container manager can list containers directly (instant, no scan). On
-// releases where it answers this app only with its own containers, the list
-// has no other apps and the fsgetpath scan is used instead. Classes are not
-// relied on: every class is asked and paths are sorted by their parent.
-static NSDictionary<NSString *, NSArray<NSString *> *> *wq_mcm_list_containers(NSArray<NSString *> *roots, NSString **summary)
-{
-    NSMutableDictionary<NSString *, NSMutableSet<NSString *> *> *found = [NSMutableDictionary new];
-    for (NSString *root in roots) found[root] = [NSMutableSet new];
-    NSMutableArray *perClass = [NSMutableArray new];
-    void *mgr = dlopen("/usr/lib/system/libsystem_containermanager.dylib", RTLD_NOW | RTLD_LOCAL);
-    if (!mgr) { *summary = @"container manager unavailable"; return nil; }
-    cq_create_fn create = (cq_create_fn)dlsym(mgr, "container_query_create");
-    cq_set_u64_fn setClass = (cq_set_u64_fn)dlsym(mgr, "container_query_set_class");
-    cq_iterate_fn iterate = (cq_iterate_fn)dlsym(mgr, "container_query_iterate_results_sync");
-    cq_free_fn freeQuery = (cq_free_fn)dlsym(mgr, "container_query_free");
-    co_get_path_fn getPath = (co_get_path_fn)dlsym(mgr, "container_object_get_path");
-    if (!create || !setClass || !iterate || !freeQuery || !getPath) {
-        dlclose(mgr);
-        *summary = @"container manager query unavailable";
-        return nil;
-    }
-    for (uint64_t cls = 1; cls <= 14; cls++) {
-        void *query = create();
-        if (!query) continue;
-        __block NSUInteger count = 0;
-        setClass(query, cls);
-        @try {
-            iterate(query, ^bool(void *object) {
-                const char *path = object ? getPath(object) : NULL;
-                if (!path || !path[0]) return true;
-                count++;
-                NSString *norm = wq_norm([NSString stringWithUTF8String:path] ?: @"");
-                NSString *parent = norm.stringByDeletingLastPathComponent;
-                [found[parent] addObject:norm];
-                return true;
-            });
-        } @catch (NSException *exception) {
-            wq_log(@"scan: container manager class %llu: %@", cls, exception.reason);
-        }
-        freeQuery(query);
-        if (count) [perClass addObject:[NSString stringWithFormat:@"%llu:%lu", cls, (unsigned long)count]];
-    }
-    dlclose(mgr);
-    NSMutableDictionary *result = [NSMutableDictionary new];
-    for (NSString *root in roots) result[root] = [found[root].allObjects sortedArrayUsingSelector:@selector(compare:)];
-    *summary = [NSString stringWithFormat:@"container manager: %lu apps, %lu extensions, %lu daemons (by class %@)",
-                (unsigned long)[result[roots[0]] count], (unsigned long)[result[roots[1]] count],
-                (unsigned long)[result[roots[2]] count], perClass.count ? [perClass componentsJoinedByString:@" "] : @"none"];
-    return result;
-}
+// container_query / libsystem_containermanager.dylib removed (hotd0g + TrollStore only).
 
 // Samples ids across the volume. On some releases fsgetpath resolves only the
 // caller's own files; then a full scan takes minutes and finds nothing.
@@ -1880,12 +1752,6 @@ static NSDictionary<NSString *, NSArray<NSString *> *> *wq_run_shared_scan(fsid_
     atomic_store(&gFullScanDeclined, NO);
     if (inodeOnly) goto inodeScan;
     {
-    NSString *mcmSummary = nil;
-    NSDictionary<NSString *, NSArray<NSString *> *> *listed = wq_mcm_list_containers(roots, &mcmSummary);
-    wq_log(@"scan: %@", mcmSummary);
-    // Other apps' containers listed: no scan needed. A list with only this
-    // app's own container is not enough.
-    if ([listed[roots[0]] count] > 1) return listed;
     NSString *lsSummary = nil;
     NSDictionary<NSString *, NSArray<NSString *> *> *lsListed = wq_lsapi_list_containers(roots, &lsSummary);
     wq_log(@"scan: %@", lsSummary);
@@ -2076,85 +1942,17 @@ NSArray<NSString *> *wq_enumerate(NSString *dir, int64_t maxInode, WQScanCancell
 {
     if (cancellation.isCancelled) return nil;
     NSString *base = wq_norm(dir);  // /private/var/... form
-    struct stat baseStat = {0};
-    int baseError = lstat(base.fileSystemRepresentation, &baseStat);
-    if (baseError == 0 && !S_ISDIR(baseStat.st_mode)) {
-        wq_log(@"enumerate %@: base is not a directory", dir);
-        return nil;
+    NSArray<NSString *> *names = wq_list(base, nil);
+    if (!names) return nil;
+    NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithCapacity:names.count];
+    for (NSString *name in names) {
+        if (cancellation.isCancelled) return nil;
+        if ([name isEqualToString:@"."] || [name isEqualToString:@".."]) continue;
+        [paths addObject:[base stringByAppendingPathComponent:name]];
     }
-    if (baseError != 0 && errno != EACCES && errno != EPERM) {
-        wq_log(@"enumerate %@: base is missing (%@)", dir, wq_errno(errno));
-        return nil;
-    }
-    struct statfs sfs;
-    if (statfs(base.fileSystemRepresentation, &sfs) != 0) {
-        // The container parent may not even be stat-able without a token. In
-        // that case fall back to the data volume's fsid and let fsgetpath do
-        // the work; a denied parent is not the same thing as a missing parent.
-        if (statfs("/private/var/mobile", &sfs) != 0) {
-            wq_log(@"enumerate %@: statfs failed (%@)", dir, wq_errno(errno));
-            return nil;
-        }
-    }
-    fsid_t fsid = sfs.f_fsid;
-    BOOL dynamicBound = maxInode <= 0;
-    if (dynamicBound && [wq_shared_scan_roots() containsObject:base])
-        return wq_shared_children(base, fsid, cancellation, progress);
-    // iOS 26: a full scan takes about 40 minutes; the LaunchServices database
-    // lists the group containers of installed apps.
-    if (dynamicBound && !wq_system_areas_reachable() && gContainerListProvider &&
-        [base isEqualToString:@"/private/var/mobile/Containers/Shared/AppGroup"]) {
-        NSArray<NSString *> *all = gContainerListProvider(nil);
-        if (all.count) {
-            NSMutableArray *groups = [NSMutableArray new];
-            for (NSString *path in all)
-                if ([wq_norm(path).stringByDeletingLastPathComponent isEqualToString:base]) [groups addObject:wq_norm(path)];
-            NSUInteger stale = 0;
-            groups = [wq_existing_containers(groups, &stale) mutableCopy];
-            [groups sortUsingSelector:@selector(compare:)];
-            wq_log(@"enumerate %@: %lu group containers from the LaunchServices database%@", dir, (unsigned long)groups.count,
-                   stale ? [NSString stringWithFormat:@" (%lu no longer exist, skipped)", (unsigned long)stale] : @"");
-            if (progress) progress(1, 1, groups.count);
-            return groups;
-        }
-    }
-    int64_t probeInode = 0;
-    if (dynamicBound) {
-        maxInode = wq_volume_max_inode(fsid, &probeInode);
-        if (maxInode <= 0) {
-            wq_log(@"enumerate %@: dynamic inode limit unavailable; refusing to present a fixed-range partial scan as complete", dir);
-            return nil;
-        }
-    }
-    if (maxInode > INT64_MAX - 32768) {
-        wq_log(@"enumerate %@: inode bound is too large to scan safely", dir);
-        return nil;
-    }
-    WQScanCancellation *stop = nil;
-    if (dynamicBound) {
-        stop = wq_full_scan_begin(base.lastPathComponent, maxInode, wq_full_scan_estimate(maxInode, 0));
-        if (!stop) return nil;
-    }
-    // Either the caller's cancellation or the scan window's Stop ends it.
-    WQScanCancellation *either = stop ?: cancellation;
-    if (stop && cancellation) {
-        either = [WQScanCancellation new];
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            while (!either.isCancelled) {
-                if (stop.isCancelled || cancellation.isCancelled) { [either cancel]; break; }
-                usleep(200000);
-            }
-        });
-    }
-    NSArray *lists = wq_scan_children(fsid, 1, maxInode, @[base], either, QOS_CLASS_USER_INITIATED, stop != nil,
-        ^(int64_t done, int64_t total, const NSUInteger *counts) {
-            if (progress) progress(done, total, counts[0]);
-            if (stop && gFullScanProgress) gFullScanProgress(done, total, NO);
-        });
-    if (stop) { wq_full_scan_end(stop); [either cancel]; }
-    if (!lists) return nil;
-    if (dynamicBound) wq_check_scan_completion(fsid, probeInode, dir);
-    return wq_sorted_paths(lists.firstObject);
+    [paths sortUsingSelector:@selector(compare:)];
+    if (progress) progress(1, 1, paths.count);
+    return paths;
 }
 
 BOOL wq_stat(NSString *path, struct stat *st)
@@ -2466,57 +2264,6 @@ BOOL wq_copy_contents(NSString *srcDir, NSString *dstDir, NSString **errorText)
 // used by terminal_worse (GPL-3.0); no part-domain traversal is involved. The UUID xattr and the root-only
 // metadata plist are the fast paths; this query is the fallback for devices
 // or containers where either is unavailable. Paths and identifiers stay in a
-// short-lived cache because labels are requested for every row.
-static NSDictionary<NSString *, NSString *> *wq_container_identifier_map(void)
-{
-    static NSObject *lock;
-    static NSDictionary<NSString *, NSString *> *cached;
-    static NSTimeInterval cachedAt;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ lock = [NSObject new]; });
-    @synchronized (lock) {
-        NSTimeInterval now = NSDate.date.timeIntervalSinceReferenceDate;
-        if (cached && now - cachedAt < 60) return cached;
-
-        NSMutableDictionary<NSString *, NSString *> *map = [NSMutableDictionary new];
-        void *mgr = dlopen("/usr/lib/system/libsystem_containermanager.dylib", RTLD_NOW | RTLD_LOCAL);
-        if (mgr) {
-            cq_create_fn create = (cq_create_fn)dlsym(mgr, "container_query_create");
-            cq_set_u64_fn setClass = (cq_set_u64_fn)dlsym(mgr, "container_query_set_class");
-            cq_iterate_fn iterate = (cq_iterate_fn)dlsym(mgr, "container_query_iterate_results_sync");
-            cq_free_fn freeQuery = (cq_free_fn)dlsym(mgr, "container_query_free");
-            co_get_path_fn getPath = (co_get_path_fn)dlsym(mgr, "container_object_get_path");
-            co_get_id_fn getIdentifier = (co_get_id_fn)dlsym(mgr, "container_object_get_identifier");
-            if (!getIdentifier) getIdentifier = (co_get_id_fn)dlsym(mgr, "container_result_get_identifier");
-            if (create && setClass && iterate && freeQuery && getPath) {
-                const uint64_t classes[] = { 0, 2, 5, 7, 8, 10, 11, 13 };
-                for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); i++) {
-                    void *query = create();
-                    if (!query) continue;
-                    setClass(query, classes[i]);
-                    iterate(query, ^bool(void *object) {
-                        if (!object) return true;
-                        const char *path = getPath(object);
-                        const char *ident = getIdentifier ? getIdentifier(object) : NULL;
-                        if (!path || !path[0] || !ident || !ident[0]) return true;
-                        NSString *p = [NSString stringWithUTF8String:path];
-                        NSString *v = [NSString stringWithUTF8String:ident];
-                        if (!p.length || !v.length) return true;
-                        NSString *key = WQCanonicalVarPath(p);
-                        if (key.length && !map[key]) map[key] = v;
-                        return true;
-                    });
-                    freeQuery(query);
-                }
-            }
-            dlclose(mgr);
-        }
-        cached = map;
-        cachedAt = now;
-        return cached;
-    }
-}
-
 static NSString *(*gContainerLabelResolver)(NSString *path);
 
 void wq_set_container_label_resolver(NSString *(*resolver)(NSString *path))
@@ -2540,13 +2287,9 @@ NSString *wq_container_label(NSString *dir)
             return [NSString stringWithUTF8String:buf];
         }
     }
-    // Prefer the container-manager query over the metadata plist: it needs no
-    // file permission and can also label containers whose plist is root-only.
     NSString *fromAPI = nil;
     @synchronized (NSNull.null) { fromAPI = gLSAPILabels[wq_norm(dir)]; }
     if (fromAPI.length) return fromAPI;
-    NSString *queried = wq_container_identifier_map()[WQCanonicalVarPath(dir)];
-    if (queried.length) return queried;
     // The LaunchServices database maps app and extension data containers to
     // bundle ids (set by the app; this file doesn't depend on that module).
     NSString *resolved = gContainerLabelResolver ? gContainerLabelResolver(WQCanonicalVarPath(dir)) : nil;

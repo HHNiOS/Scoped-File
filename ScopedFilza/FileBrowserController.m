@@ -522,7 +522,7 @@ typedef SFFileItem FileItem;
                 }
             }
         }
-        // TRƯỜNG HỢP 3: InternalDaemon - Kiểm tra cache, query container manager và fallback wq_list
+        // TRƯỜNG HỢP 3: InternalDaemon - Kiểm tra cache hoặc liệt kê qua hotd0g/TrollStore (wq_list)
         else if ([normPath isEqualToString:@"/private/var/mobile/Containers/Data/InternalDaemon"] ||
                  [normPath isEqualToString:@"/var/mobile/Containers/Data/InternalDaemon"]) {
             
@@ -530,88 +530,24 @@ typedef SFFileItem FileItem;
             if (cached.count > 0) {
                 [dirs addObjectsFromArray:cached];
             } else {
-                void *mgr = dlopen("/usr/lib/system/libsystem_containermanager.dylib", RTLD_NOW | RTLD_LOCAL);
-                if (mgr) {
-                    typedef void *(*cq_create_fn)(void);
-                    typedef void (*cq_set_u64_fn)(void *, uint64_t);
-                    typedef void (*cq_iterate_fn)(void *, bool (^)(void *));
-                    typedef void (*cq_free_fn)(void *);
-                    typedef const char *(*co_get_path_fn)(void *);
-                    typedef const char *(*co_get_id_fn)(void *);
-                    
-                    cq_create_fn create = (cq_create_fn)dlsym(mgr, "container_query_create");
-                    cq_set_u64_fn setClass = (cq_set_u64_fn)dlsym(mgr, "container_query_set_class");
-                    cq_iterate_fn iterate = (cq_iterate_fn)dlsym(mgr, "container_query_iterate_results_sync");
-                    cq_free_fn freeQuery = (cq_free_fn)dlsym(mgr, "container_query_free");
-                    co_get_path_fn getPath = (co_get_path_fn)dlsym(mgr, "container_object_get_path");
-                    co_get_id_fn getIdentifier = (co_get_id_fn)dlsym(mgr, "container_object_get_identifier");
-                    if (!getIdentifier) getIdentifier = (co_get_id_fn)dlsym(mgr, "container_result_get_identifier");
-                    
-                    if (create && setClass && iterate && freeQuery && getPath) {
-                        const uint64_t daemonClasses[] = { 7, 0, 8, 10, 11, 13 };
-                        NSMutableSet<NSString *> *seen = [NSMutableSet set];
-                        for (size_t i = 0; i < sizeof(daemonClasses) / sizeof(daemonClasses[0]); i++) {
-                            void *query = create();
-                            if (!query) continue;
-                            setClass(query, daemonClasses[i]);
-                            @try {
-                                iterate(query, ^bool(void *object) {
-                                    if (!object) return true;
-                                    const char *cpath = getPath(object);
-                                    if (!cpath || !cpath[0]) return true;
-                                    NSString *p = [NSString stringWithUTF8String:cpath];
-                                    if ([p containsString:@"InternalDaemon"]) {
-                                        NSString *clean = [p stringByStandardizingPath];
-                                        if (![seen containsObject:clean]) {
-                                            [seen addObject:clean];
-                                            FileItem *item = [[FileItem alloc] init];
-                                            item.name = [clean lastPathComponent];
-                                            item.fullPath = clean;
-                                            item.isDirectory = YES;
-                                            const char *cid = getIdentifier ? getIdentifier(object) : NULL;
-                                            if (cid && cid[0]) {
-                                                item.containerLabel = [NSString stringWithUTF8String:cid];
-                                            } else {
-                                                item.containerLabel = wq_container_label(clean);
-                                            }
-                                            struct stat st;
-                                            BOOL exists = (lstat(clean.fileSystemRepresentation, &st) == 0);
-                                            if (!exists && (errno == EPERM || errno == EACCES)) exists = wq_stat(clean, &st);
-                                            if (!exists || !S_ISDIR(st.st_mode)) return true;
-                                            if (!wq_grant(clean)) return true;
-                                            item.modificationDate = [NSDate dateWithTimeIntervalSince1970:st.st_mtime];
-                                            [dirs addObject:item];
-                                        }
-                                    }
-                                    return true;
-                                });
-                            } @catch (NSException *ex) {}
-                            freeQuery(query);
+                wq_grant(targetPath);
+                NSArray<NSString *> *filenames = wq_list(targetPath, nil);
+                if (filenames.count > 0) {
+                    for (NSString *name in filenames) {
+                        if ([name isEqualToString:@"."] || [name isEqualToString:@".."]) continue;
+                        NSString *full = [targetPath stringByAppendingPathComponent:name];
+                        FileItem *item = [[FileItem alloc] init];
+                        item.name = name;
+                        item.fullPath = full;
+                        item.isDirectory = YES;
+                        item.containerLabel = wq_container_label(full);
+                        struct stat st;
+                        if (lstat(full.fileSystemRepresentation, &st) == 0) {
+                            item.modificationDate = [NSDate dateWithTimeIntervalSince1970:st.st_mtime];
+                        } else {
+                            item.modificationDate = [NSDate date];
                         }
-                    }
-                    dlclose(mgr);
-                }
-                
-                if (dirs.count == 0) {
-                    wq_grant(targetPath);
-                    NSArray<NSString *> *filenames = wq_list(targetPath, nil);
-                    if (filenames.count > 0) {
-                        for (NSString *name in filenames) {
-                            if ([name isEqualToString:@"."] || [name isEqualToString:@".."]) continue;
-                            NSString *full = [targetPath stringByAppendingPathComponent:name];
-                            FileItem *item = [[FileItem alloc] init];
-                            item.name = name;
-                            item.fullPath = full;
-                            item.isDirectory = YES;
-                            item.containerLabel = wq_container_label(full);
-                            struct stat st;
-                            if (lstat(full.fileSystemRepresentation, &st) == 0) {
-                                item.modificationDate = [NSDate dateWithTimeIntervalSince1970:st.st_mtime];
-                            } else {
-                                item.modificationDate = [NSDate date];
-                            }
-                            [dirs addObject:item];
-                        }
+                        [dirs addObject:item];
                     }
                 }
                 
