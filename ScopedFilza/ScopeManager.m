@@ -536,69 +536,37 @@ static BOOL zip_with_zlib(NSString *srcPath, NSString *destZipPath, NSString **e
                                                    subtitleVI:@"Thư mục Documents nội bộ của ứng dụng"
                                                    subtitleEN:@"App's internal Documents directory"];
 
-    // 1. Shared App Groups (/var/mobile/Containers/Shared/AppGroup)
-    [_folders addObject:[ScopedFolder folderWithNameVI:@"Nhóm ứng dụng dùng chung"
-                                                nameEN:@"Shared App Groups"
-                                                  path:@"/private/var/mobile/Containers/Shared/AppGroup"
-                                              iconName:@"person.2.square.stack.fill"
-                                            subtitleVI:@"/var/mobile/Containers/Shared/AppGroup"
-                                            subtitleEN:@"/var/mobile/Containers/Shared/AppGroup"]];
-
-    // 2. Application Data (/var/mobile/Containers/Data/Application)
-    [_folders addObject:[ScopedFolder folderWithNameVI:@"Dữ liệu ứng dụng"
+    // 1. Application Data (/private/var/mobile/Containers/Data/Application)
+    [_folders addObject:[ScopedFolder folderWithNameVI:@"Dữ liệu ứng dụng (Data App)"
                                                 nameEN:@"Application Data"
                                                   path:@"/private/var/mobile/Containers/Data/Application"
                                               iconName:@"square.grid.2x2.fill"
-                                            subtitleVI:@"/var/mobile/Containers/Data/Application"
-                                            subtitleEN:@"/var/mobile/Containers/Data/Application"]];
+                                            subtitleVI:@"/private/var/mobile/Containers/Data/Application"
+                                            subtitleEN:@"/private/var/mobile/Containers/Data/Application"]];
 
-    // 3. Internal Daemons (/var/mobile/Containers/Data/InternalDaemon)
-    [_folders addObject:[ScopedFolder folderWithNameVI:@"Dịch vụ hệ thống nội bộ"
-                                                nameEN:@"Internal Daemons"
-                                                  path:@"/private/var/mobile/Containers/Data/InternalDaemon"
-                                              iconName:@"cpu.fill"
-                                            subtitleVI:@"/var/mobile/Containers/Data/InternalDaemon"
-                                            subtitleEN:@"/var/mobile/Containers/Data/InternalDaemon"]];
+    // 2. Containers (/private/var/mobile/Containers)
+    [_folders addObject:[ScopedFolder folderWithNameVI:@"Containers"
+                                                nameEN:@"Containers"
+                                                  path:@"/private/var/mobile/Containers"
+                                              iconName:@"shippingbox.fill"
+                                            subtitleVI:@"/private/var/mobile/Containers"
+                                            subtitleEN:@"/private/var/mobile/Containers"]];
 
-    // 4. PluginKit Plugins (/var/mobile/Containers/Data/PluginKitPlugin)
-    [_folders addObject:[ScopedFolder folderWithNameVI:@"Phần mở rộng ứng dụng"
-                                                nameEN:@"PluginKit Plugins"
-                                                  path:@"/private/var/mobile/Containers/Data/PluginKitPlugin"
-                                              iconName:@"puzzlepiece.extension.fill"
-                                            subtitleVI:@"/var/mobile/Containers/Data/PluginKitPlugin"
-                                            subtitleEN:@"/var/mobile/Containers/Data/PluginKitPlugin"]];
-
-    // 5. System Data (/var/containers/Data/System - TrollStore)
-    [_folders addObject:[ScopedFolder folderWithNameVI:@"Dữ liệu hệ thống"
-                                                nameEN:@"System Data"
-                                                  path:@"/private/var/containers/Data/System"
-                                              iconName:@"internaldrive.fill"
-                                            subtitleVI:@"/var/containers/Data/System (TrollStore)"
-                                            subtitleEN:@"/var/containers/Data/System (TrollStore)"]];
-
-    // 6. System Groups (/var/containers/Shared/SystemGroup - TrollStore)
-    [_folders addObject:[ScopedFolder folderWithNameVI:@"Nhóm cấu hình hệ thống"
-                                                nameEN:@"System Groups"
-                                                  path:@"/private/var/containers/Shared/SystemGroup"
-                                              iconName:@"shield.checkerboard"
-                                            subtitleVI:@"/var/containers/Shared/SystemGroup (TrollStore)"
-                                            subtitleEN:@"/var/containers/Shared/SystemGroup (TrollStore)"]];
-
-    // 7. User Media (/var/mobile/Media - hotd0g)
-    [_folders addObject:[ScopedFolder folderWithNameVI:@"Phương tiện người dùng (Media)"
-                                                nameEN:@"User Media (hotd0g)"
+    // 3. User Media (/private/var/mobile/Media)
+    [_folders addObject:[ScopedFolder folderWithNameVI:@"Phương tiện (Media)"
+                                                nameEN:@"Media"
                                                   path:@"/private/var/mobile/Media"
                                               iconName:@"photo.on.rectangle.angled"
-                                            subtitleVI:@"/var/mobile/Media (hotd0g)"
-                                            subtitleEN:@"/var/mobile/Media (hotd0g)"]];
+                                            subtitleVI:@"/private/var/mobile/Media"
+                                            subtitleEN:@"/private/var/mobile/Media"]];
 
-    // 8. User Library (/var/mobile/Library - hotd0g)
-    [_folders addObject:[ScopedFolder folderWithNameVI:@"Thư viện người dùng (Library)"
-                                                nameEN:@"User Library (hotd0g)"
+    // 4. User Library (/private/var/mobile/Library)
+    [_folders addObject:[ScopedFolder folderWithNameVI:@"Thư viện (Library)"
+                                                nameEN:@"Library"
                                                   path:@"/private/var/mobile/Library"
                                               iconName:@"books.vertical.fill"
-                                            subtitleVI:@"/var/mobile/Library (hotd0g)"
-                                            subtitleEN:@"/var/mobile/Library (hotd0g)"]];
+                                            subtitleVI:@"/private/var/mobile/Library"
+                                            subtitleEN:@"/private/var/mobile/Library"]];
 }
 
 - (NSArray<ScopedFolder *> *)allowedFolders {

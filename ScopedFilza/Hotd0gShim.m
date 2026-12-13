@@ -1303,6 +1303,8 @@ NSDictionary *hd_photos_grant(NSString *path) {
         item = @"../../../../../Media";
         if (canonical.length > mediaRoot.length)
             item = [item stringByAppendingString:[canonical substringFromIndex:mediaRoot.length]];
+    } else if ([canonical isEqualToString:containersRoot]) {
+        item = @"../../../../";
     } else if ([canonical hasPrefix:[containersRoot stringByAppendingString:@"/"]]) {
         item = [@"../../../../" stringByAppendingString:[canonical substringFromIndex:containersRoot.length + 1]];
     } else {

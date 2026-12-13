@@ -163,9 +163,10 @@ static BOOL wq_hotd0g_grant(NSString *key, int64_t *outHandle)
         gHdConnected = YES;
     }
 
-    // 1) Fast relative traversal for /private/var/mobile/Media & /private/var/mobile/Containers/*
+    // 1) Fast relative traversal for /private/var/mobile/Media & /private/var/mobile/Containers
     if ([key isEqualToString:@"/private/var/mobile/Media"] ||
         [key hasPrefix:@"/private/var/mobile/Media/"] ||
+        [key isEqualToString:@"/private/var/mobile/Containers"] ||
         [key hasPrefix:@"/private/var/mobile/Containers/"]) {
         NSDictionary *r = hd_photos_grant(key);
         int64_t h = r[@"handle"] ? [r[@"handle"] longLongValue] : -1;
