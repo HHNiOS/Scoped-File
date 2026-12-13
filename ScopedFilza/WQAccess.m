@@ -628,7 +628,21 @@ NSArray<NSString *> *wq_list(NSString *dir, NSString **errorText)
 {
     NSError *error = nil;
     NSArray *items = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:&error];
-    if (!items && wq_grant(dir)) items = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:&error];
+    if (!items && wq_grant(dir)) {
+        items = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:&error];
+    }
+    if (!items) {
+        NSDictionary *hdRes = hd_list(dir);
+        if ([hdRes[@"ok"] boolValue]) {
+            NSArray *entries = hdRes[@"entries"];
+            NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:entries.count];
+            for (NSDictionary *e in entries) {
+                NSString *n = e[@"name"];
+                if (n.length) [names addObject:n];
+            }
+            items = names;
+        }
+    }
     if (!items && errorText) *errorText = error.localizedDescription ?: WQLocalized(@"Cannot list this folder");
     return items;
 }

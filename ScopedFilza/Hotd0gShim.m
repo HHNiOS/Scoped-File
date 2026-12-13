@@ -999,11 +999,14 @@ static unsigned long long ResolveInodeByWalk(NSString *path);
 
 NSDictionary *hd_fid_grant(NSString *path) {
     if (!gProxy) hd_connect();
-    NSDictionary<NSString *, NSNumber *> *map = BuildInoMap();
-    NSNumber *ino = map[path];
+    NSNumber *ino = nil;
+    struct stat st;
+    if (lstat(path.fileSystemRepresentation, &st) == 0) {
+        ino = @(st.st_ino);
+    }
     if (!ino) {
-        struct stat st;
-        if (lstat(path.fileSystemRepresentation, &st) == 0) ino = @(st.st_ino);
+        NSDictionary<NSString *, NSNumber *> *map = BuildInoMap();
+        ino = map[path];
     }
     if (!ino) {
         unsigned long long walked = ResolveInodeByWalk(path);
@@ -1304,7 +1307,7 @@ NSDictionary *hd_photos_grant(NSString *path) {
         if (canonical.length > mediaRoot.length)
             item = [item stringByAppendingString:[canonical substringFromIndex:mediaRoot.length]];
     } else if ([canonical isEqualToString:containersRoot]) {
-        item = @"../../../../";
+        item = @"../../../../../Containers";
     } else if ([canonical hasPrefix:[containersRoot stringByAppendingString:@"/"]]) {
         item = [@"../../../../" stringByAppendingString:[canonical substringFromIndex:containersRoot.length + 1]];
     } else {
