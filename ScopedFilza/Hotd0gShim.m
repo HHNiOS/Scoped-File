@@ -901,15 +901,22 @@ static BOOL FPCarrier(NSData **outBM, NSString **outBlob, NSString **outDomain) 
     static NSData *bm; static NSString *blob, *dom;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        hd_grant(@"/private/var/mobile/Library/Mobile Documents");
+        NSDictionary *mdGrant = hd_grant(@"/private/var/mobile/Library/Mobile Documents");
+        L(@"FPCarrier: Mobile Documents grant ok=%@ stage=%@ err=%@",
+          mdGrant[@"ok"], mdGrant[@"stage"], mdGrant[@"error"] ?: @"none");
         NSString *e = nil;
         NSData *b = BookmarkFor(@"/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs", &e);
+        L(@"FPCarrier: CloudDocs bookmark len=%lu err=%@", (unsigned long)b.length, e ?: @"none");
         NSData *rec = BMRecordFor(b, 0x2070, NULL);
         NSString *fpid = rec ? [[NSString alloc] initWithData:rec encoding:NSUTF8StringEncoding] : nil;
         NSArray *p = [fpid componentsSeparatedByString:@"/"];
+        L(@"FPCarrier: fpid parts=%lu fpid=%@", (unsigned long)p.count, fpid ?: @"nil");
         if (p.count >= 4) { bm = b; blob = p[1]; dom = p[3]; }
     });
-    if (!bm) return NO;
+    if (!bm) {
+        L(@"FPCarrier: FAILED (no carrier bookmark — is iCloud Drive enabled?)");
+        return NO;
+    }
     if (outBM) *outBM = bm;
     if (outBlob) *outBlob = blob;
     if (outDomain) *outDomain = dom;
@@ -1000,24 +1007,35 @@ static unsigned long long ResolveInodeByWalk(NSString *path);
 NSDictionary *hd_fid_grant(NSString *path) {
     if (!gProxy) hd_connect();
     NSNumber *ino = nil;
+    NSString *inoSrc = @"none";
     struct stat st;
     if (lstat(path.fileSystemRepresentation, &st) == 0) {
         ino = @(st.st_ino);
+        inoSrc = @"lstat";
+    } else {
+        L(@"hd_fid_grant: lstat(%@) failed errno=%d (%s)", path, errno, strerror(errno));
     }
     if (!ino) {
         NSDictionary<NSString *, NSNumber *> *map = BuildInoMap();
         ino = map[path];
+        if (ino) inoSrc = @"sweep";
     }
     if (!ino) {
         unsigned long long walked = ResolveInodeByWalk(path);
-        if (walked) ino = @(walked);
+        if (walked) { ino = @(walked); inoSrc = @"walk"; }
     }
-    if (!ino)
+    if (!ino) {
+        L(@"hd_fid_grant: NO INODE for %@", path);
         return @{ @"ok": @NO, @"path": path, @"stage": @"no-inode",
                   @"detail": @"the sweep never named this path, so its inode is unknown" };
+    }
     NSDictionary *r = ProbeProviderDomain(@"com.apple.FileProvider.LocalStorage", @"",
                                           [NSString stringWithFormat:@"fid=%@", ino]);
     BOOL ok = [r[@"state"] isEqualToString:@"granted"];
+    L(@"hd_fid_grant(%@): ino=%@ (%@) state=%@ resolved=%@ token=%@(%@B) writable=%@ entries=%@ err=%@",
+      path, ino, inoSrc, r[@"state"], r[@"path"] ?: @"nil",
+      r[@"tokenClass"] ?: @"none", r[@"tokenBytes"] ?: @0,
+      r[@"writable"] ?: @NO, r[@"entries"] ?: @(-1), r[@"error"] ?: @"none");
     return @{ @"ok": @(ok), @"path": path, @"ino": ino,
               @"resolved": r[@"path"] ?: @"", @"tokenClass": r[@"tokenClass"] ?: @"none",
               @"tokenBytes": r[@"tokenBytes"] ?: @0, @"writable": r[@"writable"] ?: @NO,
@@ -1317,6 +1335,10 @@ NSDictionary *hd_photos_grant(NSString *path) {
     NSMutableDictionary *result = [TraversalResolve(carrier, blob, item, canonical) mutableCopy];
     result[@"ok"] = @([result[@"state"] isEqualToString:@"wrapper"] &&
                       [result[@"urlMatches"] boolValue] && [result[@"afterOpenError"] intValue] == 0);
+    L(@"hd_photos_grant(%@): item=%@ state=%@ url=%@ match=%@ beforeErr=%@ afterErr=%@ token=%@(%@B) err=%@",
+      canonical, item, result[@"state"], result[@"url"] ?: @"nil", result[@"urlMatches"],
+      result[@"beforeOpenError"], result[@"afterOpenError"],
+      result[@"tokenClass"] ?: @"none", result[@"tokenBytes"] ?: @0, result[@"error"] ?: @"none");
     return result;
 }
 

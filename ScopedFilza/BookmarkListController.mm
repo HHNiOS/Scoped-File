@@ -10,6 +10,7 @@
 #import "Localization.h"
 #import "PreloadManager.h"
 #import "WQAccess.h"
+#import "Hotd0gShim.h"
 #import "mahoa.h"
 #import <sys/stat.h>
 
@@ -293,8 +294,12 @@ static void HHNApplyAuthorAvatar(HHNHeroCell *hero) {
                                                                             action:@selector(showAddBookmarkMenu)];
     self.navigationItem.rightBarButtonItems = @[self.langButton, addBtn];
     
-    // Nút thông tin tác giả & liên hệ đã được đưa xuống thanh Tab Bar thứ 3
-    self.navigationItem.leftBarButtonItem = nil;
+    // Nút xem Log chi tiết & chẩn đoán hotd0g
+    UIBarButtonItem *logBtn = [[UIBarButtonItem alloc] initWithTitle:@"Log"
+                                                               style:UIBarButtonItemStylePlain
+                                                              target:self
+                                                              action:@selector(showLogViewer)];
+    self.navigationItem.leftBarButtonItem = logBtn;
     
     self.tableView.rowHeight = 64.0;
     
@@ -678,6 +683,77 @@ static void HHNApplyAuthorAvatar(HHNHeroCell *hero) {
         return [UISwipeActionsConfiguration configurationWithActions:@[deleteAction]];
     }
     return nil;
+}
+
+- (void)showLogViewer {
+    UIViewController *vc = [[UIViewController alloc] init];
+    vc.title = @"hotd0g / Log";
+    vc.view.backgroundColor = [UIColor systemBackgroundColor];
+
+    UITextView *tv = [[UITextView alloc] initWithFrame:vc.view.bounds];
+    tv.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    tv.editable = NO;
+    tv.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular];
+    NSString *initial = wq_log_text();
+    tv.text = initial.length ? initial : @"Chưa có log. Bấm 'Test' hoặc mở thử 1 thư mục.";
+    [vc.view addSubview:tv];
+
+    UIBarButtonItem *closeBtn = [[UIBarButtonItem alloc] initWithTitle:LOC(@"Đóng", @"Close")
+                                                                 style:UIBarButtonItemStylePlain
+                                                                target:nil
+                                                                action:nil];
+    __weak UIViewController *weakVC = vc;
+    closeBtn.primaryAction = [UIAction actionWithHandler:^(__kindof UIAction * _Nonnull action) {
+        [weakVC dismissViewControllerAnimated:YES completion:nil];
+    }];
+
+    UIBarButtonItem *copyBtn = [[UIBarButtonItem alloc] initWithTitle:@"Copy"
+                                                                style:UIBarButtonItemStylePlain
+                                                               target:nil
+                                                               action:nil];
+    copyBtn.primaryAction = [UIAction actionWithHandler:^(__kindof UIAction * _Nonnull action) {
+        [UIPasteboard generalPasteboard].string = tv.text ?: @"";
+    }];
+
+    UIBarButtonItem *testBtn = [[UIBarButtonItem alloc] initWithTitle:@"Test"
+                                                                style:UIBarButtonItemStyleDone
+                                                               target:nil
+                                                               action:nil];
+    testBtn.primaryAction = [UIAction actionWithHandler:^(__kindof UIAction * _Nonnull action) {
+        tv.text = @"Đang kiểm tra hotd0g...";
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            hd_set_logger(^(NSString *line) { wq_log(@"[hotd0g] %@", line); });
+            NSDictionary *idInfo = hd_identity();
+            wq_log(@"=== TEST START === os=%@ build=%@ uid=%@ bundle=%@",
+                   idInfo[@"os"], idInfo[@"build"], idInfo[@"uid"], idInfo[@"bundleID"]);
+            NSDictionary *conn = hd_connect();
+            wq_log(@"TEST connect: %@", conn);
+            for (NSString *p in @[
+                @"/private/var/mobile/Containers/Data/Application",
+                @"/private/var/mobile/Containers",
+                @"/private/var/mobile/Media",
+                @"/private/var/mobile/Library"
+            ]) {
+                BOOL ok = wq_grant(p);
+                NSString *errText = nil;
+                NSArray *items = wq_list(p, &errText);
+                wq_log(@"TEST %@ -> grant=%d list=%lu err=%@",
+                       p, ok, (unsigned long)items.count, errText ?: @"none");
+            }
+            wq_log(@"=== TEST END ===");
+            dispatch_async(dispatch_get_main_queue(), ^{
+                tv.text = wq_log_text();
+                if (tv.text.length > 0) {
+                    [tv scrollRangeToVisible:NSMakeRange(tv.text.length - 1, 1)];
+                }
+            });
+        });
+    }];
+
+    vc.navigationItem.leftBarButtonItem = closeBtn;
+    vc.navigationItem.rightBarButtonItems = @[testBtn, copyBtn];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    [self presentViewController:nav animated:YES completion:nil];
 }
 
 - (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)editingStyle forRowAtIndexPath:(NSIndexPath *)indexPath {

@@ -136,10 +136,16 @@ static BOOL wq_hotd0g_excluded(NSString *key)
            [key hasPrefix:@"/private/var/mobile/Library/Health/"];
 }
 
+static NSString *gHdLastError = nil;
+
 static BOOL wq_hotd0g_grant(NSString *key, int64_t *outHandle)
 {
     if (outHandle) *outHandle = -1;
-    if (wq_hotd0g_excluded(key)) return NO;
+    if (wq_hotd0g_excluded(key)) {
+        gHdLastError = @"excluded (Keychains/TCC/Health)";
+        wq_log(@"hotd0g skip excluded path: %@", key);
+        return NO;
+    }
 
     static NSMutableSet<NSString *> *gHdDenied;
     static BOOL gHdConnectFailed = NO;
@@ -150,14 +156,27 @@ static BOOL wq_hotd0g_grant(NSString *key, int64_t *outHandle)
         hd_set_logger(^(NSString *line) {
             wq_log(@"[hotd0g] %@", line);
         });
+        NSDictionary *ident = hd_identity();
+        wq_log(@"device: os=%@ build=%@ machine=%@ bundle=%@ uid=%@ pid=%@",
+               ident[@"os"], ident[@"build"], ident[@"machine"],
+               ident[@"bundleID"], ident[@"uid"], ident[@"pid"]);
     });
 
-    if (gHdConnectFailed || [gHdDenied containsObject:key]) return NO;
+    if (gHdConnectFailed) {
+        wq_log(@"hotd0g aborted (previous hd_connect failed): %@", key);
+        return NO;
+    }
+    if ([gHdDenied containsObject:key]) {
+        wq_log(@"hotd0g cached-denied: %@", key);
+        return NO;
+    }
     if (!gHdConnected) {
         NSDictionary *conn = hd_connect();
+        wq_log(@"hotd0g connect: ok=%@ protocolReal=%@ control=%@ err=%@",
+               conn[@"ok"], conn[@"protocolReal"], conn[@"control"], conn[@"error"] ?: @"none");
         if (![conn[@"ok"] boolValue]) {
             gHdConnectFailed = YES;
-            wq_log(@"hotd0g connect failed: %@", conn[@"error"] ?: @"unknown");
+            gHdLastError = [NSString stringWithFormat:@"hd_connect failed: %@", conn[@"error"] ?: @"unknown"];
             return NO;
         }
         gHdConnected = YES;
@@ -170,10 +189,15 @@ static BOOL wq_hotd0g_grant(NSString *key, int64_t *outHandle)
         [key hasPrefix:@"/private/var/mobile/Containers/"]) {
         NSDictionary *r = hd_photos_grant(key);
         int64_t h = r[@"handle"] ? [r[@"handle"] longLongValue] : -1;
+        wq_log(@"route photos(%@) -> ok=%@ state=%@ url=%@ afterErr=%@ err=%@",
+               key, r[@"ok"], r[@"state"], r[@"url"] ?: @"nil", r[@"afterOpenError"], r[@"error"] ?: @"none");
         if ([r[@"ok"] boolValue] || (h >= 0 && wq_grant_opens(key))) {
             if (outHandle) *outHandle = h;
+            gHdLastError = nil;
             return YES;
         }
+        gHdLastError = [NSString stringWithFormat:@"photos(%@): %@ (afterErr=%@)",
+                        key, r[@"error"] ?: r[@"state"] ?: @"failed", r[@"afterOpenError"] ?: @"?"];
     }
 
     // 2) Direct bookmark resolution for lstat-able paths
@@ -181,18 +205,28 @@ static BOOL wq_hotd0g_grant(NSString *key, int64_t *outHandle)
     if (lstat(key.fileSystemRepresentation, &st) == 0) {
         NSDictionary *r = hd_grant(key);
         int64_t h = r[@"handle"] ? [r[@"handle"] longLongValue] : -1;
+        wq_log(@"route direct(%@) -> ok=%@ stage=%@ handle=%lld err=%@",
+               key, r[@"ok"], r[@"stage"], h, r[@"error"] ?: @"none");
         if ([r[@"ok"] boolValue] && (h >= 0 || wq_grant_opens(key))) {
             if (outHandle) *outHandle = h;
+            gHdLastError = nil;
             return YES;
         }
+        gHdLastError = [NSString stringWithFormat:@"direct(%@): %@/%@", key, r[@"stage"] ?: @"?", r[@"error"] ?: @"no token"];
+    } else {
+        wq_log(@"route direct(%@) skipped: lstat errno=%d (%s)", key, errno, strerror(errno));
     }
 
-    // 3) LocalStorage fid=<inode> fallback for un-lstat-able mobile paths
+    // 3) LocalStorage fid=<inode> fallback for mobile paths
     if ([key hasPrefix:@"/private/var/mobile/"]) {
         NSDictionary *r = hd_fid_grant(key);
+        wq_log(@"route fid(%@) -> ok=%@ stage=%@ ino=%@ resolved=%@ detail=%@",
+               key, r[@"ok"], r[@"stage"], r[@"ino"] ?: @"?", r[@"resolved"] ?: @"nil", r[@"detail"] ?: @"none");
         if ([r[@"ok"] boolValue] && wq_grant_opens(key)) {
+            gHdLastError = nil;
             return YES;
         }
+        gHdLastError = [NSString stringWithFormat:@"fid(%@): %@/%@", key, r[@"stage"] ?: @"?", r[@"detail"] ?: @"refused"];
     }
 
     if (gHdDenied.count > 512) [gHdDenied removeAllObjects];
@@ -628,11 +662,18 @@ NSArray<NSString *> *wq_list(NSString *dir, NSString **errorText)
 {
     NSError *error = nil;
     NSArray *items = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:&error];
-    if (!items && wq_grant(dir)) {
-        items = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:&error];
+    if (!items) {
+        wq_log(@"wq_list(%@): NSFileManager initial fail: %@ -> calling wq_grant", dir, error.localizedDescription ?: @"nil");
+        if (wq_grant(dir)) {
+            error = nil;
+            items = [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:&error];
+            if (!items) wq_log(@"wq_list(%@): NSFileManager after grant fail: %@", dir, error.localizedDescription ?: @"nil");
+        }
     }
     if (!items) {
         NSDictionary *hdRes = hd_list(dir);
+        wq_log(@"wq_list(%@): hd_list fallback ok=%@ errno=%@ count=%lu",
+               dir, hdRes[@"ok"], hdRes[@"errnoValue"], (unsigned long)[hdRes[@"entries"] count]);
         if ([hdRes[@"ok"] boolValue]) {
             NSArray *entries = hdRes[@"entries"];
             NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:entries.count];
@@ -643,7 +684,12 @@ NSArray<NSString *> *wq_list(NSString *dir, NSString **errorText)
             items = names;
         }
     }
-    if (!items && errorText) *errorText = error.localizedDescription ?: WQLocalized(@"Cannot list this folder");
+    if (!items && errorText) {
+        NSString *baseMsg = error.localizedDescription ?: WQLocalized(@"Cannot list this folder");
+        *errorText = gHdLastError.length
+            ? [NSString stringWithFormat:@"%@\n[hotd0g] %@", baseMsg, gHdLastError]
+            : baseMsg;
+    }
     return items;
 }
 
